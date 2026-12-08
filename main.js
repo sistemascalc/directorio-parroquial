@@ -1,7 +1,8 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, dialog, screen, ipcMain, safeStorage } = require('electron');
+const { app, BrowserWindow, Menu, dialog, screen, ipcMain, safeStorage, powerMonitor } = require('electron');
 const path = require('node:path');
+if (!app.isPackaged) { try { process.loadEnvFile(path.join(__dirname,'.env')); } catch(e) { if(e.code!=='ENOENT')throw e; } }
 const { startUpdates } = require('./updates');
 const { registerPrinterHandlers } = require('./printers');
 const { registerSyncHandlers } = require('./sync');
@@ -12,6 +13,8 @@ app.setPath('userData', process.env.DIRECTORIO_PARROQUIAL_DATA_DIR
   : path.join(app.getPath('appData'), 'DirectorioParroquial'));
 
 let mainWindow;
+let syncService;
+let updateService;
 const hasLock = app.requestSingleInstanceLock();
 
 if (!hasLock) {
@@ -27,13 +30,13 @@ if (!hasLock) {
 
   app.whenReady().then(() => {
     registerPrinterHandlers(ipcMain, path.join(app.getPath('userData'), 'printer-settings.json'), () => mainWindow);
-    registerSyncHandlers(ipcMain, app.getPath('userData'), safeStorage, () => mainWindow);
+    syncService = registerSyncHandlers(ipcMain, app.getPath('userData'), safeStorage, () => mainWindow);
     ipcMain.handle('app:version', event => {
       if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) throw Error('Solicitud no autorizada.');
       return app.getVersion();
     });
     createWindow();
-    startUpdates(app);
+    updateService = startUpdates(app, {ipcMain,powerMonitor,getWindow:()=>mainWindow,beforeInstall:()=>syncService.store.backup('antes-de-actualizar')});
   }).catch(reportError);
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -41,6 +44,7 @@ if (!hasLock) {
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit();
   });
+  app.once('will-quit',()=>syncService?.close());
 }
 
 function createWindow() {
@@ -61,9 +65,11 @@ function createWindow() {
       partition: 'persist:directorio-parroquial'
     }
   });
-  mainWindow.once('ready-to-show', () => mainWindow.show());
+  mainWindow.once('ready-to-show', () => { if(process.env.DIRECTORIO_TEST_HIDE!=='1')mainWindow.show(); });
   mainWindow.webContents.on('page-title-updated', event => event.preventDefault());
   mainWindow.on('closed', () => { mainWindow = null; });
+  mainWindow.on('query-session-end', () => updateService?.deferForShutdown());
+  mainWindow.on('session-end', () => updateService?.deferForShutdown());
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('will-navigate', event => event.preventDefault());
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html')).catch(reportError);

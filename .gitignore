@@ -1,3 +1,10 @@
 node_modules/
 dist/
 *.log
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.sqlite*
+test-results/

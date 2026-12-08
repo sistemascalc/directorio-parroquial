@@ -274,12 +274,12 @@
 
     @media print{
       @page{
-        size:90mm 165mm;
+        size:95mm 160mm;
         margin:0;
       }
 
       html,body{
-        width:90mm !important;
+        width:95mm !important;
         margin:0 !important;
         padding:0 !important;
         background:#fff !important;
@@ -294,7 +294,7 @@
       body > #printRoot{
         display:block !important;
         position:static !important;
-        width:90mm !important;
+        width:95mm !important;
         height:auto !important;
         margin:0 !important;
         padding:0 !important;
@@ -305,8 +305,8 @@
       #printRoot .print-envelope{
         display:block !important;
         position:relative !important;
-        width:90mm !important;
-        height:165mm !important;
+        width:95mm !important;
+        height:160mm !important;
         margin:0 !important;
         padding:0 !important;
         border:0 !important;
@@ -360,7 +360,7 @@
       }
     }
   
-      @media print { #printRoot .print-canvas { position:absolute !important; left:90mm !important; top:0 !important; width:165mm !important; height:90mm !important; transform:rotate(90deg) !important; transform-origin:top left !important; } }
+      @media print { #printRoot .print-canvas { position:absolute !important; left:95mm !important; top:0 !important; width:160mm !important; height:95mm !important; transform:rotate(90deg) !important; transform-origin:top left !important; } }
 </style>
 </head>
 <body>
@@ -664,7 +664,7 @@
             <div class="table-card">
               <div class="card-head">
                 <h3>Vista previa del sobre</h3>
-                <p>Tamaño configurado: 16.5 × 9 cm.</p>
+                <p>Tamaño configurado: 16 × 9.5 cm.</p>
                 <button class="btn btn-secondary btn-sm" type="button" id="printerSettingsButton">🖨 Impresora predeterminada</button>
                 <p id="printerStatus" role="status" style="font-size:.85rem;margin-top:8px"></p>
               </div>
@@ -703,7 +703,7 @@
 
   <dialog id="printerSettingsDialog" style="border:0;border-radius:16px;padding:24px;width:min(440px,90vw);box-shadow:0 12px 45px #0003;color:#14382c">
     <h3 style="margin-top:0">Impresora predeterminada de la app</h3>
-    <p>Selecciona una vez la impresora para tus sobres de 16.5 × 9 cm. La app la recordará al cerrar y al actualizarse.</p>
+    <p>Selecciona una vez la impresora para tus sobres de 16 × 9.5 cm. La app la recordará al cerrar y al actualizarse.</p>
     <label for="savedPrinter">Impresora instalada en Windows</label>
     <select id="savedPrinter" style="width:100%;margin:12px 0;padding:10px"></select>
     <label for="printOffsetX">Mover a derecha / izquierda (cm)</label>
@@ -719,7 +719,7 @@
   </dialog>
   <script src="envelope.js"></script>
   <script src="address-format.js"></script>
-  <script src="sync-merge.js"></script>
+  <script src="normalize.js"></script>
   <script src="directory-update.js"></script>
   <script src="directory-revision.js"></script>
   <script>
@@ -732,8 +732,11 @@
     };
 
     const { parishName: cleanParishName } = EnvelopeNames;
-    let parishes = loadJSON(STORAGE_KEYS.parishes, []);
-    let addresses = loadJSON(STORAGE_KEYS.addresses, []);
+    const localState = window.directoryLocal?.request('load');
+    let initializing = true;
+    let parishes = localState?.initialized ? localState.data.parishes : loadJSON(STORAGE_KEYS.parishes, []);
+    let addresses = localState?.initialized ? localState.data.addresses : loadJSON(STORAGE_KEYS.addresses, []);
+    let lastSaved = JSON.parse(JSON.stringify({parishes,addresses}));
     let selectedAddressId = null;
     const selectedPrintAddressIds = new Set();
     let lastFilteredAddressIds = [];
@@ -744,24 +747,36 @@
         return raw ? JSON.parse(raw) : fallback;
       }catch(e){
         console.error('Error leyendo localStorage', e);
-        return fallback;
+        alert('No se pudieron leer los datos anteriores. Se detuvo la migración para conservarlos.');
+        throw e;
       }
     }
     function saveAll(){
-      localStorage.setItem(STORAGE_KEYS.parishes, JSON.stringify(parishes));
-      localStorage.setItem(STORAGE_KEYS.addresses, JSON.stringify(addresses));
-      updateStats();
-      window.dispatchEvent(new Event('directory-changed'));
+      if(initializing){ updateStats(); return true; }
+      try {
+        const after={parishes,addresses};
+        if(window.directoryLocal){
+          const saved=window.directoryLocal.request('commit',{before:lastSaved,after});
+          parishes=saved.parishes; addresses=saved.addresses;
+        }else{
+          localStorage.setItem(STORAGE_KEYS.parishes,JSON.stringify(parishes));
+          localStorage.setItem(STORAGE_KEYS.addresses,JSON.stringify(addresses));
+        }
+        lastSaved=JSON.parse(JSON.stringify({parishes,addresses}));
+        updateStats(); window.dispatchEvent(new Event('directory-changed')); return true;
+      }catch(error){
+        window.directoryStore.apply(window.directoryLocal.request('load').data);
+        alert('No se guardó el cambio: '+error.message);return false;
+      }
     }
     window.directoryStore = {
       snapshot: () => JSON.parse(JSON.stringify({parishes,addresses})),
       apply: data => {
-        parishes = data.parishes;
-        addresses = data.addresses;
-        applyDirectoryRevision();
-        localStorage.setItem(STORAGE_KEYS.parishes, JSON.stringify(parishes));
-        localStorage.setItem(STORAGE_KEYS.addresses, JSON.stringify(addresses));
-        populateStateFilters(); renderParishes(); renderAddresses(); populateSearchParishSelect(); renderParishDirectory(); renderSearchResults(); updateStats();
+        const choice=document.getElementById('addressParish').value;
+        parishes=data.parishes; addresses=data.addresses;
+        lastSaved=JSON.parse(JSON.stringify(data));
+        for(const id of selectedPrintAddressIds)if(!addresses.some(a=>a.id===id))selectedPrintAddressIds.delete(id);
+        populateStateFilters(); renderParishes(); renderAddresses(); renderAddressParishOptions(choice); populateSearchParishSelect(); renderParishDirectory(); renderSearchResults(); updateStats();
         if(selectedAddressId && addresses.some(a=>a.id===selectedAddressId)) window.selectAddress(selectedAddressId);
         else clearEnvelope();
       }
@@ -803,24 +818,12 @@
       showToast.timer = setTimeout(()=>toast.classList.remove('show'), 2300);
     }
     function parishKey(parish){
-      return normalize(parish?.name) + '|' + normalize(parish?.address);
+      return DirectoryNormalize.addressKey('parishes',parish) || 'id:'+parish.id;
     }
 
     // Normaliza domicilios para detectar duplicados aunque cambien puntos,
     // comas, "N°", "#", "Avenida/Av." o espacios.
-    function normalizeParishAddress(address=''){
-      return normalize(address)
-        .replace(/avenida/g, ' av ')
-        .replace(/av\.?/g, ' av ')
-        .replace(/(numero|num|nro|no)\.?/g, ' ')
-        .replace(/n\s*[°º]/g, ' ')
-        .replace(/#/g, ' ')
-        .replace(/colonia/g, ' col ')
-        .replace(/col\.?/g, ' col ')
-        .replace(/[^a-z0-9]+/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-    }
+    function normalizeParishAddress(address=''){ return DirectoryNormalize.addressKey('parishes',{address}); }
     function addressKey(address){
       const parishName = address?.parishSnapshot?.name || getParish(address?.parishId)?.name || '';
       return [address?.recipientName, address?.fullAddress, address?.sector, parishName].map(normalize).join('|');
@@ -885,7 +888,7 @@
         }
       }
       if(changed){
-        localStorage.setItem(STORAGE_KEYS.addresses, JSON.stringify(addresses));
+        // Persisted by the atomic SQLite migration after initialization.
       }
     }
 
@@ -1204,7 +1207,7 @@
       const linked = addresses.filter(a=>a.parishId===id).length;
       if(!confirm(`¿Eliminar la parroquia "${p.name}"?${linked ? '\n\nHay ' + linked + ' domicilio(s) vinculados; conservarán sus datos, pero sin vínculo activo.' : ''}`)) return;
       parishes = parishes.filter(x => x.id !== id);
-      saveAll();
+      if(!saveAll()) return;
       populateStateFilters();
       renderParishes();
       renderAddressParishOptions();
@@ -1249,13 +1252,13 @@ Dirección: ${duplicate.address}`);
       }
       if(id){
         const idx = parishes.findIndex(p=>p.id===id);
-        if(idx !== -1) parishes[idx] = data;
+        if(idx !== -1) parishes[idx] = {...parishes[idx],...data};
         showToast('Parroquia actualizada.');
       }else{
         parishes.push(data);
         showToast('Parroquia guardada.');
       }
-      saveAll();
+      if(!saveAll()) return;
       populateStateFilters();
       renderParishes();
       renderParishDirectory();
@@ -1301,15 +1304,17 @@ Dirección: ${duplicate.address}`);
         reference: document.getElementById('reference').value.trim(),
         date: document.getElementById('recordDate').value
       };
+      const duplicate=addresses.find(a=>a.id!==data.id && DirectoryNormalize.addressKey('addresses',a) && DirectoryNormalize.addressKey('addresses',a)===DirectoryNormalize.addressKey('addresses',data));
+      if(duplicate){alert('Este domicilio ya existe: '+duplicate.recipientName);return;}
       if(id){
         const idx = addresses.findIndex(a=>a.id===id);
-        if(idx !== -1) addresses[idx] = data;
+        if(idx !== -1) addresses[idx] = {...addresses[idx],...data};
         showToast('Domicilio actualizado.');
       }else{
         addresses.unshift(data);
         showToast('Domicilio guardado.');
       }
-      saveAll();
+      if(!saveAll()) return;
       renderAddresses();
       renderSearchResults();
       resetAddressForm();
@@ -1376,7 +1381,7 @@ Dirección: ${duplicate.address}`);
         const originalId = a.parishId || `snapshot_${a.id}`;
         if(!a.parishId){
           a.parishId = originalId;
-          saveAll();
+          if(!saveAll()) return;
         }
         const opt = document.createElement('option');
         opt.value = originalId;
@@ -1412,7 +1417,7 @@ Dirección: ${a.fullAddress || 'Sin dirección'}`)) return;
       addresses = addresses.filter(x => x.id !== id);
       selectedPrintAddressIds.delete(id);
       if(selectedAddressId === id){ selectedAddressId = null; clearEnvelope(); }
-      saveAll();
+      if(!saveAll()) return;
       renderAddresses();
       renderSearchResults();
       showToast('Domicilio eliminado correctamente.');
@@ -1468,7 +1473,7 @@ Dirección: ${a.fullAddress || 'Sin dirección'}`)) return;
       );
     }
 
-    // Imprime directamente el domicilio de una parroquia en el sobre 16.5 x 9 cm.
+    // Imprime directamente el domicilio de una parroquia en el sobre 16 x 9.5 cm.
     // No necesita crear un registro de domicilio ni abrir primero la vista de impresión.
     window.printParishEnvelope = function(id){
       if(window.isEnvelopePrinting?.()) return;
@@ -1671,18 +1676,23 @@ Dirección: ${a.fullAddress || 'Sin dirección'}`)) return;
     document.getElementById('searchParish').addEventListener('change', renderSearchResults);
 
     function init(){
-      // Normalize before merging so renamed imports are not added twice.
+      if(!localState?.initialized){
+      // Migrate once. Never seed imports on later starts: that resurrected deleted records.
       EnvelopeNames.cleanRecords(IMPORTED_PARISHES, IMPORTED_ADDRESSES);
       try {
-        EnvelopeNames.migrateStoredRecords(localStorage, parishes, addresses, STORAGE_KEYS);
+        EnvelopeNames.cleanRecords(parishes, addresses);
       } catch (error) {
         console.error('No se pudo guardar la limpieza de nombres', error);
         EnvelopeNames.cleanRecords(parishes, addresses);
         showToast('No se pudo guardar la limpieza de nombres. Revisa el espacio disponible.');
       }
       if(applyDirectoryRevision()) saveAll();
-      mergeImportedData();
+      if(localStorage.getItem(STORAGE_KEYS.parishes)===null && localStorage.getItem(STORAGE_KEYS.addresses)===null) mergeImportedData();
+      applyDirectoryRevision();
       ensureUniqueAddressIds();
+      if(window.directoryLocal){const data=window.directoryLocal.request('initialize',{parishes,addresses});parishes=data.parishes;addresses=data.addresses;}
+      }
+      initializing=false;lastSaved=JSON.parse(JSON.stringify({parishes,addresses}));
       document.getElementById('recordDate').value = todayISO();
       populateStateFilters();
       renderParishes();
@@ -1698,5 +1708,6 @@ Dirección: ${a.fullAddress || 'Sin dirección'}`)) return;
   </script>
   <script src="printing.js"></script>
   <script src="cloud.js"></script>
+  <script src="updates-ui.js"></script>
 </body>
 </html>

@@ -1,128 +1,105 @@
 'use strict';
-const fs = require('node:fs');
-const path = require('node:path');
-
-const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-function validateSnapshot(data) {
-  if (!data || !Array.isArray(data.parishes) || !Array.isArray(data.addresses) || JSON.stringify(data).length > 5000000) throw Error('Directorio inválido.');
-  for (const group of [data.parishes, data.addresses]) {
-    const ids = new Set();
-    for (const row of group) {
-      if (!row || typeof row.id !== 'string' || ids.has(row.id)) throw Error('Registros sin identificador único.');
-      ids.add(row.id);
-    }
-  }
-  return JSON.parse(JSON.stringify(data));
+const fs=require('node:fs'), path=require('node:path');
+const {createClient}=require('@supabase/supabase-js');
+const {Store}=require('./lib/store');
+function publicConfig(){let c={};try{c=require('./cloud-defaults.json');}catch{}return {url:process.env.SUPABASE_URL||c.url||'',key:process.env.SUPABASE_ANON_KEY||c.key||''};}
+function validateConnection(input){
+  const u=new URL(input.url),key=String(input.key||'').trim();
+  if(u.protocol!=='https:'||!/^[a-z0-9-]+\.supabase\.co$/.test(u.hostname)||u.username||u.password||u.port||u.pathname!=='/')throw Error('Usa la URL HTTPS de tu proyecto Supabase.');
+  let allowed=key.startsWith('sb_publishable_');try{allowed ||= JSON.parse(Buffer.from(key.split('.')[1],'base64url')).role==='anon';}catch{}
+  if(!allowed)throw Error('Utiliza la clave pública publishable o anon, nunca service_role ni una clave secreta.');
+  return {url:u.origin,key};
 }
-const { mergeSnapshots } = require('./renderer/sync-merge');
-function createSyncService(directory, safeStorage, request=fetch) {
-  const filename=path.join(directory,'cloud-session.json');
-  let state=null, busy=false;
-  const write = () => {
-    const encrypted=safeStorage.encryptString(JSON.stringify(state)).toString('base64');
-    fs.mkdirSync(directory,{recursive:true});
-    fs.writeFileSync(filename+'.tmp',encrypted); fs.renameSync(filename+'.tmp',filename);
-  };
-  function read() {
-    if (state) return;
-    try { state=JSON.parse(safeStorage.decryptString(Buffer.from(fs.readFileSync(filename,'utf8'),'base64'))); }
-    catch (e) { if (e.code!=='ENOENT') throw Error('No se pudo recuperar la sesión. Vuelve a conectar la sincronización.'); }
+const timedFetch=(url,init={})=>fetch(url,{...init,signal:init.signal?AbortSignal.any([init.signal,AbortSignal.timeout(20000)]):AbortSignal.timeout(20000)});
+class SyncService{
+  constructor(directory,safeStorage,notify=()=>{},options={}){
+    this.store=options.store||new Store(directory);this.safeStorage=safeStorage;this.notify=notify;
+    this.filename=path.join(directory,'cloud-session-v2.json');this.state=null;this.client=null;this.busy=false;this.stopped=false;this.online=false;this.realtime=false;this.lastSync=null;this.message='Sincronización sin configurar';
+    try{this.state=this.readSecret(this.filename);}catch(e){this.message=e.message;}
+    if(!this.state&&fs.existsSync(path.join(directory,'cloud-session.json')))try{
+      const old=this.readSecret(path.join(directory,'cloud-session.json'));this.legacyBase=old.base;
+      this.state={url:old.url,key:old.key,owner:old.owner,email:old.email,session:{access_token:old.access_token,refresh_token:old.refresh_token,expires_at:Math.floor(old.expires_at/1000),token_type:'bearer',user:{id:old.owner,email:old.email}}};this.writeSecret();
+    }catch(e){this.message=e.message;}
+    if(this.state)this.store.setMeta('scope',this.state.url+'|'+this.state.owner);
   }
-  function backup(data,label) {
-    fs.mkdirSync(path.join(directory,'sync-backups'),{recursive:true});
-    fs.writeFileSync(path.join(directory,'sync-backups',`${Date.now()}-${label}.json`),JSON.stringify(data,null,2));
+  readSecret(file){try{return JSON.parse(this.safeStorage.decryptString(Buffer.from(fs.readFileSync(file,'utf8'),'base64')));}catch(e){if(e.code==='ENOENT')return null;throw Error('No se pudo leer la sesión protegida. Vuelve a conectar con el mismo usuario.');}}
+  writeSecret(){if(!this.safeStorage.isEncryptionAvailable())throw Error('Windows no puede proteger la sesión.');fs.writeFileSync(this.filename+'.tmp',this.safeStorage.encryptString(JSON.stringify(this.state)).toString('base64'));fs.renameSync(this.filename+'.tmp',this.filename);}
+  status(){return {...this.store.status(),enabled:!!this.state,email:this.state?.email||'',online:this.online,realtime:this.realtime,busy:this.busy,lastSync:this.lastSync,message:this.message,defaults:publicConfig()};}
+  emit(data=false){this.notify({status:this.status(),...(data?{data:this.store.snapshot()}:{})});}
+  initialize(data){
+    this.store.initialize(data,this.legacyBase);
+    this.schedule();return this.store.snapshot();
   }
-  async function api(route,options={},authenticated=true) {
-    const response=await request(state.url+route,{
-      ...options, signal:AbortSignal.timeout(20000),
-      headers:{apikey:state.key,...(authenticated?{Authorization:'Bearer '+state.access_token}:{}),'Content-Type':'application/json',...options.headers}
-    });
-    if (!response.ok) {
-      if (response.status===401 || response.status===403) throw Error('Sesión o permisos inválidos. Revisa el usuario y las políticas de Supabase.');
-      if (response.status===404) throw Error('Falta configurar la tabla directorio_shared en Supabase.');
-      throw Error(`No se pudo sincronizar (HTTP ${response.status}). Los cambios locales se conservan.`);
-    }
-    const body=await response.text(); return body ? JSON.parse(body) : null;
+  makeClient(){
+    const state=this.state;
+    this.client=createClient(state.url,state.key,{auth:{storageKey:'directory-session',persistSession:true,autoRefreshToken:true,detectSessionInUrl:false,storage:{
+      getItem:()=>state.session?JSON.stringify(state.session):null,
+      setItem:(_k,v)=>{state.session=JSON.parse(v);this.writeSecret();},removeItem:()=>{state.session=null;this.writeSecret();}
+    }},global:{fetch:timedFetch}});
+    this.channel=this.client.channel('directory-'+state.owner).on('postgres_changes',{event:'*',schema:'public',table:'directory_records',filter:'owner=eq.'+state.owner},()=>this.schedule()).subscribe(s=>{this.realtime=s==='SUBSCRIBED';if(this.realtime)this.schedule();this.emit();});
   }
-  async function refresh() {
-    if (state.expires_at > Date.now()+60000) return;
-    const token=await api('/auth/v1/token?grant_type=refresh_token',{method:'POST',body:JSON.stringify({refresh_token:state.refresh_token})},false);
-    Object.assign(state,{access_token:token.access_token,refresh_token:token.refresh_token,expires_at:Date.now()+token.expires_in*1000}); write();
+  start(){if(this.state)this.makeClient();this.timer=setInterval(()=>this.run(),30000);this.timer.unref?.();this.schedule();}
+  schedule(){if(this.stopped)return;clearTimeout(this.debounce);this.debounce=setTimeout(()=>this.run(),500);this.debounce.unref?.();}
+  async connect(input){
+    if(this.busy)throw Error('Espera a que termine la sincronización.');
+    const config=validateConnection(input),candidate=createClient(config.url,config.key,{auth:{persistSession:false,autoRefreshToken:false,detectSessionInUrl:false},global:{fetch:timedFetch}});
+    const {data,error}=await candidate.auth.signInWithPassword({email:input.email,password:input.password});
+    if(error)throw Error('No se pudo iniciar sesión. Revisa el correo, contraseña y conexión.');
+    const scope=config.url+'|'+data.user.id;
+    if(this.store.meta('scope')&&this.store.meta('scope')!==scope)throw Error('Este equipo está vinculado a otro directorio. Utiliza el mismo proyecto y usuario para proteger los datos locales.');
+    const probe=await candidate.from('directory_records').select('id').limit(1);
+    if(probe.error)throw Error('Primero ejecuta la migración SQL de esta versión en Supabase.');
+    if(this.client){await this.client.removeAllChannels();this.client.auth.stopAutoRefresh();}
+    this.store.backup('antes-de-conectar');this.state={...config,owner:data.user.id,email:data.user.email,session:data.session};
+    this.writeSecret();this.store.setMeta('scope',scope);this.makeClient();this.schedule();this.emit();return this.status();
   }
-  async function remote() {
-    const rows=await api('/rest/v1/directorio_shared?owner=eq.'+encodeURIComponent(state.owner)+'&select=revision,data');
-    if (!rows?.length) return null;
-    return { revision:rows[0].revision,data:validateSnapshot(rows[0].data) };
+  async disconnect(){
+    if(this.busy)throw Error('Espera a que termine la sincronización.');
+    if(this.client){await this.client.removeAllChannels();this.client.auth.stopAutoRefresh();}
+    this.client=null;this.state=null;this.online=false;this.realtime=false;
+    fs.rmSync(this.filename,{force:true});fs.rmSync(path.join(this.store.directory,'cloud-session.json'),{force:true});
+    this.message='Sincronización pausada; cambios guardados en este equipo.';this.emit();return this.status();
   }
-  async function connect(input) {
-    if (busy) throw Error('Espera a que termine la sincronización.');
-    busy=true; const previous=state;
-    try {
-      const url=new URL(input.url);
-      if (url.protocol!=='https:' || !/^[a-z0-9-]+\.supabase\.co$/.test(url.hostname) || url.username || url.password || url.port || (url.pathname!=='/' && url.pathname!=='')) throw Error('Usa la URL HTTPS del proyecto Supabase.');
-      const key=String(input.key||'').trim();
-      let isPublic=key.startsWith('sb_publishable_');
-      if (!isPublic) { try { isPublic=JSON.parse(Buffer.from(key.split('.')[1],'base64url')).role==='anon'; } catch {} }
-      if (!isPublic) throw Error('Usa la clave pública publishable o anon, nunca una clave secreta.');
-      if (!safeStorage.isEncryptionAvailable()) throw Error('Windows no puede proteger la sesión de sincronización.');
-      const local=validateSnapshot(input.data);
-      state={url:url.origin,key};
-      const token=await api('/auth/v1/token?grant_type=password',{method:'POST',body:JSON.stringify({email:input.email,password:input.password})},false);
-      Object.assign(state,{owner:token.user.id,email:token.user.email,access_token:token.access_token,refresh_token:token.refresh_token,expires_at:Date.now()+token.expires_in*1000});
-      let shared=await remote();
-      backup(local,'antes-de-conectar');
-      if (!shared) {
-        try { await api('/rest/v1/directorio_shared',{method:'POST',body:JSON.stringify({owner:state.owner,revision:1,data:local})}); }
-        catch(error) { shared=await remote(); if(!shared)throw error; }
-        if (!shared) shared={revision:1,data:local};
+  async run(){
+    if(this.busy||!this.client||this.stopped||!this.store.status().initialized)return this.status();
+    this.busy=true;this.message='Sincronizando…';this.emit();
+    try{
+      const {data:auth,error:authError}=await this.client.auth.getSession();
+      if(authError||!auth.session)throw Error('Vuelve a iniciar sesión con el mismo usuario.');
+      let processed=0;
+      while(this.store.count()&&processed<250&&!this.stopped){
+        const op=this.store.pending()[0];
+        const {data,error}=await this.client.rpc('directory_apply',{p_op_id:op.op_id,p_kind:op.kind,p_id:op.id,p_patch:op.patch,p_deleted:!!op.deleted,p_base:op.base});
+        if(error)throw error;if(!data||!Array.isArray(data.rows))throw Error('Respuesta de sincronización inválida.');
+        this.store.acknowledge(op,data);processed++;if(processed%25===0)this.emit();
       }
-      state.base=shared.data; state.revision=shared.revision; write();
-      return {enabled:true,email:state.email,data:validateSnapshot(shared.data)};
-    } catch(e) { state=previous; throw e; } finally { busy=false; }
-  }
-  async function sync(input) {
-    if (busy) return {busy:true};
-    busy=true;
-    try {
-      read(); if (!state) return {enabled:false};
-      const local=validateSnapshot(input);
-      await refresh();
-      for(let attempt=0;attempt<3;attempt++) {
-        const shared=await remote();
-        if(!shared)throw Error('El directorio compartido no existe. Vuelve a conectar.');
-        const merged=mergeSnapshots(state.base,local,shared.data);
-        if(merged.conflicts.length) {
-          const signature=JSON.stringify({local,remote:shared.data});
-          if(state.conflictSignature!==signature) { backup({local,remote:shared.data},'conflicto'); state.conflictSignature=signature;write(); }
-          return {enabled:true,conflicts:merged.conflicts};
+      for(const kind of ['parishes','addresses']){
+        let last='';while(true){
+          let query=this.client.from('directory_records').select('*').eq('owner',this.state.owner).eq('kind',kind).order('id').limit(500);if(last)query=query.gt('id',last);
+          const {data,error}=await query;if(error)throw error;this.store.receive(data);if(data.length<500)break;last=data[data.length-1].id;
         }
-        if (!equal(merged.data,shared.data)) {
-          const rows=await api('/rest/v1/directorio_shared?owner=eq.'+encodeURIComponent(state.owner)+'&revision=eq.'+shared.revision,{
-            method:'PATCH',headers:{Prefer:'return=representation'},body:JSON.stringify({revision:shared.revision+1,data:merged.data})
-          });
-          if(!rows?.length)continue;
-          shared.revision++;
-        }
-        const oldBase=state.base,oldRevision=state.revision;
-        state.base=merged.data;state.revision=shared.revision;delete state.conflictSignature;
-        try { write(); } catch(error) {state.base=oldBase;state.revision=oldRevision;throw error;}
-        return {enabled:true,email:state.email,data:validateSnapshot(merged.data)};
       }
-      throw Error('Otro equipo está guardando cambios. Se volverá a intentar.');
-    } finally {busy=false;}
+      this.online=true;this.lastSync=new Date().toISOString();this.message=this.store.count()?'Enviando cambios pendientes…':'Sincronizado';this.emit(true);
+    }catch(e){
+      this.online=false;this.message=/PGRST|42P01|42501/.test(e.code||'')?'Falta aplicar la migración SQL o revisar permisos. Los cambios locales están guardados.':/sesión/.test(e.message||'')?e.message:'Sin conexión o servicio no disponible. Cambios guardados; se reintentará automáticamente.';
+    }finally{this.busy=false;this.emit();if(this.online&&this.store.count())this.schedule();}
+    return this.status();
   }
-  function status() { read(); return {enabled:!!state,email:state?.email||''}; }
-  function disconnect() { if(busy)throw Error('Espera a que termine la sincronización.'); state=null;fs.rmSync(filename,{force:true});return {enabled:false}; }
-  return {connect,sync,status,disconnect};
+  close(){this.stopped=true;clearInterval(this.timer);clearTimeout(this.debounce);this.client?.removeAllChannels();this.client?.auth.stopAutoRefresh();this.store.close();}
 }
-function registerSyncHandlers(ipcMain,directory,safeStorage,getWindow) {
-  const service=createSyncService(directory,safeStorage);
-  for(const action of ['connect','sync','status','disconnect']) {
-    ipcMain.handle('cloud:'+action,(event,input)=>{
-      const win=getWindow();
-      if(!win || event.sender!==win.webContents || event.senderFrame!==win.webContents.mainFrame)throw Error('Solicitud no autorizada.');
-      return service[action](input);
-    });
-  }
+function registerSyncHandlers(ipcMain,directory,safeStorage,getWindow){
+  const service=new SyncService(directory,safeStorage,p=>{const w=getWindow();if(w&&!w.isDestroyed())w.webContents.send('cloud:changed',p);});
+  const trusted=e=>{const w=getWindow();if(!w||e.sender!==w.webContents||e.senderFrame!==w.webContents.mainFrame)throw Error('Solicitud no autorizada.');};
+  for(const action of ['status','connect','disconnect'])ipcMain.handle('cloud:'+action,(e,input)=>{trusted(e);return service[action](input);});
+  ipcMain.handle('cloud:sync',e=>{trusted(e);return service.run();});
+  ipcMain.handle('cloud:backup',e=>{trusted(e);return service.store.backup();});
+  ipcMain.on('directory:local',(e,action,input)=>{
+    try{trusted(e);let data;
+      if(action==='load')data={...service.store.status(),data:service.store.snapshot()};
+      else if(action==='initialize')data=service.initialize(input);
+      else if(action==='commit'){data=service.store.commit(input);service.schedule();service.emit();}
+      else throw Error('Acción inválida.');e.returnValue={data};
+    }catch(error){e.returnValue={error:error.message};}
+  });service.start();return service;
 }
-module.exports={mergeSnapshots,validateSnapshot,createSyncService,registerSyncHandlers};
+module.exports={SyncService,registerSyncHandlers,validateConnection};
