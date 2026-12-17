@@ -1,4 +1,4 @@
-name: Publicar Directorio Parroquial 1.3.5
+name: Publicar Directorio Parroquial 1.3.6
 on:
   push:
     branches: [main]
@@ -24,8 +24,4 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
 
-# retry-1.3.3-2
-
-# publish-1.3.4
-
-# publish-1.3.5-retry
+# publish-1.3.6
