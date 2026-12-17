@@ -24,6 +24,6 @@ contextBridge.exposeInMainWorld('parishUpdates', {
 contextBridge.exposeInMainWorld('parishPrinter', {
   version: () => ipcRenderer.invoke('app:version'),
   list: () => ipcRenderer.invoke('printers:list'),
-  save: name => ipcRenderer.invoke('printers:save', name),
-  print: () => ipcRenderer.invoke('printers:print')
+  save: value => ipcRenderer.invoke('printers:save', value),
+  print: payload => ipcRenderer.invoke('printers:print', payload)
 });
