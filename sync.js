@@ -73,6 +73,8 @@ class SyncService{
     try{
       const {data:auth,error:authError}=await this.client.auth.getSession();
       if(authError||!auth.session)throw Error('Vuelve a iniciar sesión con el mismo usuario.');
+      const schema=await this.client.rpc('directory_schema_version');
+      if(schema.error||Number(schema.data)<2)throw Object.assign(new Error('La base sincronizada necesita la actualización 1.3.5 antes de enviar cambios.'),{code:'SCHEMA_OLD'});
       let processed=0;
       while(this.store.count()&&processed<250&&!this.stopped){
         const op=this.store.pending()[0];
@@ -88,7 +90,7 @@ class SyncService{
       }
       this.online=true;this.lastSync=new Date().toISOString();this.message=this.store.count()?'Enviando cambios pendientes…':'Sincronizado';this.emit(true);
     }catch(e){
-      this.online=false;this.message=/PGRST|42P01|42501/.test(e.code||'')?'Falta aplicar la migración SQL o revisar permisos. Los cambios locales están guardados.':/sesión/.test(e.message||'')?e.message:'Sin conexión o servicio no disponible. Cambios guardados; se reintentará automáticamente.';
+      this.online=false;this.message=e.code==='SCHEMA_OLD'?'Sincronización detenida para proteger los datos: falta actualizar la base a 1.3.5. Los cambios permanecen guardados en esta computadora.':/PGRST|42P01|42501/.test(e.code||'')?'Falta aplicar la migración SQL o revisar permisos. Los cambios locales están guardados.':/sesión/.test(e.message||'')?e.message:'Sin conexión o servicio no disponible. Cambios guardados; se reintentará automáticamente.';
     }finally{this.busy=false;this.emit();if(this.online&&this.store.count())this.schedule();}
     return this.status();
   }
