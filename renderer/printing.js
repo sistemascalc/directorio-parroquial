@@ -28,18 +28,49 @@
         const name=child.className;
         if(name==='print-name') child.style.cssText+=';font-size:11pt;font-weight:900;text-transform:uppercase;margin-bottom:2mm';
         if(name==='print-address') child.style.cssText+=';font-size:10pt;font-weight:800;white-space:pre-line';
-        if(name==='print-sector') child.style.cssText+=';font-size:10pt;margin-top:1.5mm';
-        if(name==='print-parish') child.style.cssText+=';font-size:11pt;font-weight:900;margin-top:2mm';
       }
-      measure.firstElementChild.style.cssText+=';font-size:11pt!important;text-transform:none!important;margin-bottom:1mm!important';
+      if(measure.firstElementChild) measure.firstElementChild.style.cssText+=';font-size:11pt!important;text-transform:none!important;margin-bottom:1mm!important';
       document.body.append(measure);
       const maximum=42*96/25.4;
-      const scale=Math.min(1,maximum/measure.getBoundingClientRect().height);
+      const height=measure.getBoundingClientRect().height || 1;
+      const scale=Math.min(1,maximum/height);
       measure.remove();
       recipient.style.setProperty('transform',`scale(${scale})`,'important');
       recipient.style.setProperty('left', `${60+layout.offsetX}mm`, 'important');
       recipient.style.setProperty('top', `${42+layout.offsetY}mm`, 'important');
     }
+  }
+
+  function createJobId(){
+    if(window.crypto?.randomUUID) return window.crypto.randomUUID();
+    return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  }
+
+  function buildPrintDocument(jobId){
+    const root=document.getElementById('printRoot');
+    const envelopes=[...root.querySelectorAll('.print-envelope')];
+    if(!envelopes.length) throw Error('No hay sobres preparados para imprimir.');
+    const bodyFont=getComputedStyle(document.body).fontFamily || 'Arial, sans-serif';
+    const content=envelopes.map(node=>node.outerHTML).join('');
+    return `<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="print-job-id" content="${jobId}">
+<style>
+@page{size:95mm 160mm;margin:0}
+*{box-sizing:border-box}
+html,body{width:95mm;margin:0;padding:0;background:#fff;color:#111;font-family:${bodyFont}}
+.print-envelope{display:block;position:relative;width:95mm;height:160mm;margin:0;padding:0;border:0;overflow:hidden;background:#fff;break-after:page;page-break-after:always}
+.print-envelope:last-child{break-after:auto;page-break-after:auto}
+.print-canvas{position:absolute;left:95mm;top:0;width:160mm;height:95mm;transform:rotate(90deg);transform-origin:top left}
+.print-recipient{position:absolute;width:58mm;line-height:1.2;overflow-wrap:anywhere;transform-origin:top left;color:#111}
+.print-name{font-size:11pt;font-weight:900;text-transform:uppercase;margin-bottom:2mm}
+.print-address{white-space:pre-line;font-size:10pt;font-weight:800}
+</style>
+</head>
+<body data-print-job-id="${jobId}">${content}</body>
+</html>`;
   }
 
   async function refreshLabel() {
@@ -105,7 +136,10 @@
       if (document.fonts) await document.fonts.ready;
       fitEnvelopes(info.layout);
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      const result = await api.print();
+
+      const jobId=createJobId();
+      const html=buildPrintDocument(jobId);
+      const result = await api.print({jobId,html});
       showToast(result.message);
       if (result.code === 'PRINTER_UNAVAILABLE') refreshLabel();
     } catch (e) { showToast(`No se pudo imprimir: ${e.message}`); }
