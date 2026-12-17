@@ -11,8 +11,8 @@ create table if not exists public.directory_records (
   merged_into text,
   primary key(owner,kind,id)
 );
-create unique index if not exists directory_unique_address
-  on public.directory_records(owner,kind,address_key) where deleted_at is null and address_key<>'';
+-- Las parroquias se identifican exclusivamente por ID. No se impone unicidad por domicilio.
+drop index if exists public.directory_unique_address;
 create table if not exists public.directory_operations (
   owner uuid not null references auth.users(id), op_id uuid not null,
   result jsonb not null, created_at timestamptz not null default clock_timestamp(),
@@ -93,28 +93,18 @@ begin
     end if;
   else
     key:=public.directory_address_key(p_kind,proposed);
-    if not p_deleted and key<>'' then
-      select * into duplicate from public.directory_records where owner=who and kind=p_kind and address_key=key and deleted_at is null and id<>p_id;
-    end if;
-    if duplicate.id is not null then
-      -- Retain the canonical ID, fill only missing fields, and archive the complete proposal.
-      select coalesce(jsonb_object_agg(e.key,e.value),'{}') into missing from jsonb_each(proposed-'id') e
-        where not duplicate.data ? e.key or duplicate.data->e.key in ('null'::jsonb,'""'::jsonb);
-      update public.directory_records set data=data||missing,updated_at=greatest(stamp,updated_at+interval '1 microsecond')
-        where owner=who and kind=p_kind and id=duplicate.id returning * into duplicate;
-      insert into public.directory_conflicts(owner,kind,record_id,proposed,current_record) values(who,p_kind,p_id,proposed,to_jsonb(duplicate));
-      insert into public.directory_records(owner,kind,id,data,address_key,updated_at,deleted_at,merged_into)
-        values(who,p_kind,p_id,proposed,key,stamp,stamp,duplicate.id)
-        on conflict(owner,kind,id) do update set data=excluded.data,address_key=excluded.address_key,updated_at=excluded.updated_at,deleted_at=excluded.deleted_at,merged_into=excluded.merged_into
-        returning * into existing;
-      rows_out:=jsonb_build_array(to_jsonb(existing),to_jsonb(duplicate)); conflict:=true;
-    else
-      insert into public.directory_records(owner,kind,id,data,address_key,updated_at,deleted_at)
-        values(who,p_kind,p_id,proposed,key,stamp,case when p_deleted then stamp end)
-        on conflict(owner,kind,id) do update set data=excluded.data,address_key=excluded.address_key,updated_at=excluded.updated_at,deleted_at=excluded.deleted_at
-        returning * into existing;
-      rows_out:=jsonb_build_array(to_jsonb(existing));
-    end if;
+    -- Nunca fusionar una parroquia con otra por nombre o domicilio.
+    -- Cada ID representa un registro independiente.
+    insert into public.directory_records(owner,kind,id,data,address_key,updated_at,deleted_at,merged_into)
+      values(who,p_kind,p_id,proposed,key,stamp,case when p_deleted then stamp end,null)
+      on conflict(owner,kind,id) do update set
+        data=excluded.data,
+        address_key=excluded.address_key,
+        updated_at=excluded.updated_at,
+        deleted_at=excluded.deleted_at,
+        merged_into=null
+      returning * into existing;
+    rows_out:=jsonb_build_array(to_jsonb(existing));
     answer:=jsonb_build_object('rows',rows_out,'conflict',conflict);
   end if;
   insert into public.directory_operations(owner,op_id,result) values(who,p_op_id,answer);
