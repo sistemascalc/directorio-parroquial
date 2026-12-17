@@ -18,21 +18,9 @@
       if(next.phone&&(!parish.phone||equal(parish.phone,original.phone))&&!equal(parish.phone,next.phone)){parish.phone=next.phone;changed++;}
       const verification={...update.verification,...(!canUpdateAddress?{localAddressReviewRequired:true}:{})};
       if(JSON.stringify(parish.verification)!==JSON.stringify(verification)){parish.verification=verification;changed++;}
-      for(const address of result.addresses.filter(a=>a.parishId===parish.id)){
-        const baseline=update.addressesBefore.find(a=>a.id===address.id);
-        if(baseline && next.name && !equal(original.name,next.name) && equal(address.recipientName,baseline.recipientName) && equal(baseline.recipientName,original.name)){address.recipientName=next.name;changed++;}
-        const canUpdateCapture=baseline&&(equal(address.fullAddress,baseline.fullAddress)||equal(address.fullAddress,next.address))&&['streetNumber','colonyMunicipality','postalCode'].every(k=>!address[k]||equal(address[k],baseline[k]||original[k])||equal(address[k],next[k]));
-        if(canUpdateCapture){
-          for(const key of ['streetNumber','colonyMunicipality','postalCode'])if(next[key]!==undefined&&!equal(address[key],next[key])){address[key]=next[key];changed++;}
-          if(!equal(address.fullAddress,next.address)){address.fullAddress=next.address;changed++;}
-          if(next.phone&&(!address.phone||equal(address.phone,baseline.phone))&&!equal(address.phone,next.phone)){address.phone=next.phone;changed++;}
-          if(JSON.stringify(address.verification)!==JSON.stringify(update.verification)){address.verification=clone(update.verification);changed++;}
-        }
-        if(address.parishSnapshot&&canUpdateAddress){
-          const snapshot={...address.parishSnapshot,name:parish.name,address:parish.address,phone:parish.phone,postalCode:parish.postalCode};
-          if(JSON.stringify(snapshot)!==JSON.stringify(address.parishSnapshot)){address.parishSnapshot=snapshot;changed++;}
-        }
-      }
+      // IMPORTANTE: una revisión de la parroquia nunca modifica capturas de domicilio.
+      // Los domicilios son registros independientes enlazados solo por parishId.
+      // Esto evita que parroquias homónimas o capturas ya corregidas reciban cambios ajenos.
     }
     return {data:result,changed,conflicts};
   }
