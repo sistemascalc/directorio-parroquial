@@ -1,12 +1,66 @@
 'use strict';
 (function(){
-  const api=window.parishCloud,store=window.directoryStore,button=document.getElementById('cloudSettings'),status=document.getElementById('cloudStatus');
+  const api=window.parishCloud;
+  const store=window.directoryStore;
+  const button=document.getElementById('cloudSettings');
+  const status=document.getElementById('cloudStatus');
   let busy=false,deferred=false,dirty=false,lastConflictCount=0,repairBusy=false,repairModulePromise=null;
   const forms=['parishForm','addressForm'].map(id=>document.getElementById(id));
-  forms.forEach(f=>{f.addEventListener('focusin',()=>{dirty=true;});f.addEventListener('input',()=>{dirty=true;});f.addEventListener('change',()=>{dirty=true;});f.addEventListener('reset',()=>{dirty=false;});});
-  window.addEventListener('directory-changed',()=>{dirty=false;});
+  forms.forEach(form=>{
+    form?.addEventListener('focusin',()=>{dirty=true;});
+    form?.addEventListener('input',()=>{dirty=true;});
+    form?.addEventListener('change',()=>{dirty=true;});
+    form?.addEventListener('reset',()=>{dirty=false;});
+  });
+  window.addEventListener('directory-changed',()=>{dirty=false;updateParishCounter();});
   const esc=value=>String(value??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#039;');
   const clone=value=>JSON.parse(JSON.stringify(value));
+
+  function updateParishCounter(){
+    const counter=document.getElementById('statParishes');
+    if(!counter||!store)return;
+    try{counter.textContent=store.snapshot().parishes.length;}
+    catch{}
+  }
+
+  function readLegacy(key){
+    try{
+      const value=JSON.parse(localStorage.getItem(key)||'[]');
+      return Array.isArray(value)?value:[];
+    }catch{return [];}
+  }
+
+  function mergeById(recovery,current){
+    const result={parishes:[],addresses:[]};
+    for(const kind of ['parishes','addresses']){
+      const map=new Map((recovery[kind]||[]).filter(item=>item?.id).map(item=>[item.id,clone(item)]));
+      for(const item of current[kind]||[])if(item?.id)map.set(item.id,clone(item));
+      result[kind]=[...map.values()];
+    }
+    return result;
+  }
+
+  function recoverLegacyLocalStorage(){
+    if(!window.directoryLocal||!store)return false;
+    try{
+      const before=window.directoryLocal.request('load').data;
+      const legacy={
+        parishes:readLegacy('domicilios_parroquias_v1'),
+        addresses:readLegacy('domicilios_registros_v1')
+      };
+      const shouldRecover=before.parishes.length<5&&legacy.parishes.length>=50&&legacy.parishes.length>=before.parishes.length+20;
+      if(!shouldRecover)return false;
+      const after=mergeById(legacy,before);
+      const saved=window.directoryLocal.request('commit',{before,after});
+      store.apply(saved);
+      window.showToast?.(`Se recuperaron ${saved.parishes.length} parroquias guardadas anteriormente.`);
+      updateParishCounter();
+      return true;
+    }catch(error){
+      console.error('No se pudieron recuperar los datos anteriores:',error);
+      return false;
+    }
+  }
 
   function loadRepairModule(){
     if(window.ParishRepair)return Promise.resolve(window.ParishRepair);
@@ -29,10 +83,11 @@
       const before=window.directoryLocal.request('load').data;
       const after=clone(before);
       const result=repair.apply(after);
-      if(!result.changed)return false;
+      if(!result.changed){updateParishCounter();return false;}
       const saved=window.directoryLocal.request('commit',{before,after});
       store.apply(saved);
-      if(notify)window.showToast?.('Se separaron y corrigieron los dos registros de Santo Niño de Atocha.');
+      updateParishCounter();
+      if(notify)window.showToast?.('Se separaron y corrigieron los registros de Santo Niño de Atocha.');
       return true;
     }catch(error){
       console.error('No se pudo reparar el directorio:',error);
@@ -40,13 +95,18 @@
     }finally{repairBusy=false;}
   }
 
+  recoverLegacyLocalStorage();
+  updateParishCounter();
+  setInterval(updateParishCounter,1000);
+
   if(!api){
     if(button)button.hidden=true;
     repairKnownParishes();
     return;
   }
 
-  const dialog=document.createElement('dialog');dialog.style.cssText='border:0;border-radius:16px;padding:24px;width:min(560px,92vw);color:#14382c';
+  const dialog=document.createElement('dialog');
+  dialog.style.cssText='border:0;border-radius:16px;padding:24px;width:min(560px,92vw);color:#14382c';
   dialog.innerHTML=`<h3>Sincronización por internet</h3><p>Los cambios se guardan primero en esta computadora. Con internet se envían automáticamente a la otra PC.</p>
   <form id="cloudForm">
   <label>URL del proyecto Supabase<input id="cloudUrl" type="url" required style="width:100%;margin:6px 0 12px"></label>
@@ -58,7 +118,8 @@
   <button id="cloudConflicts" type="button" class="btn btn-danger" hidden>Revisar conflictos</button>
   <button id="cloudBackup" type="button" class="btn btn-secondary">Respaldar datos e historial</button><button id="cloudDisconnect" type="button" class="btn btn-secondary">Pausar conexión</button><button id="cloudCancel" type="button" class="btn btn-secondary">Cerrar</button></div></form>`;
   document.body.append(dialog);
-  const field=id=>dialog.querySelector('#'+id),error=field('cloudError');
+  const field=id=>dialog.querySelector('#'+id);
+  const error=field('cloudError');
 
   const conflictDialog=document.createElement('dialog');
   conflictDialog.style.cssText='border:0;border-radius:16px;padding:24px;width:min(760px,94vw);max-height:86vh;overflow:auto;color:#14382c';
@@ -73,11 +134,13 @@
   function show(info){
     const pending=info.pending?` · ${info.pending} pendiente${info.pending===1?'':'s'}`:'';
     const conflicts=info.conflicts?` · ⚠ ${info.conflicts} cambio${info.conflicts===1?'':'s'} por revisar`:'';
-    status.textContent=info.message+pending+conflicts;
+    const recovered=info.recovery?' · datos recuperados':'';
+    status.textContent=info.message+pending+conflicts+recovered;
     status.title=info.realtime?'Conexión en tiempo real activa':'Comprobación automática cada 30 segundos';
     field('cloudConflicts').hidden=!info.conflicts;
     field('cloudConflicts').textContent=info.conflicts?`Revisar conflictos (${info.conflicts})`:'Revisar conflictos';
     button.textContent=info.conflicts?`Sincronización ⚠ ${info.conflicts}`:'Sincronización';
+    updateParishCounter();
   }
 
   async function refresh(){
@@ -86,14 +149,15 @@
     const data=window.directoryLocal.request('load').data;
     if(JSON.stringify(store.snapshot())!==JSON.stringify(data))store.apply(data);
     const repaired=await repairKnownParishes({notify:false});
+    updateParishCounter();
     if(repaired)api.sync().catch(()=>{});
   }
 
   function describeValues(patch,remote){
-    const keys=Object.keys(patch||{}).filter(k=>!['_syncUpdatedAt','verification','parishSnapshot'].includes(k));
+    const keys=Object.keys(patch||{}).filter(key=>!['_syncUpdatedAt','verification','parishSnapshot'].includes(key));
     if(!keys.length)return '<div style="color:#667c73">Sin campos de texto para comparar.</div>';
-    return keys.map(k=>`<div style="display:grid;grid-template-columns:120px 1fr 1fr;gap:8px;padding:6px 0;border-bottom:1px solid #edf1ef">
-      <strong>${esc(k)}</strong><span><small>Tu cambio</small><br>${esc(patch[k]??'')}</span><span><small>Otra PC</small><br>${esc(remote?.[k]??'')}</span></div>`).join('');
+    return keys.map(key=>`<div style="display:grid;grid-template-columns:120px 1fr 1fr;gap:8px;padding:6px 0;border-bottom:1px solid #edf1ef">
+      <strong>${esc(key)}</strong><span><small>Tu cambio</small><br>${esc(patch[key]??'')}</span><span><small>Otra PC</small><br>${esc(remote?.[key]??'')}</span></div>`).join('');
   }
 
   async function renderConflicts(open=false){
@@ -116,18 +180,19 @@
         </div>
       </article>`;
     }).join('');
-    conflictList.querySelectorAll('[data-conflict]').forEach(btn=>btn.onclick=async()=>{
-      const id=Number(btn.dataset.conflict),choice=btn.dataset.choice;
-      conflictList.querySelectorAll('button').forEach(b=>b.disabled=true);
+    conflictList.querySelectorAll('[data-conflict]').forEach(control=>control.onclick=async()=>{
+      const id=Number(control.dataset.conflict);
+      const choice=control.dataset.choice;
+      conflictList.querySelectorAll('button').forEach(item=>item.disabled=true);
       try{
         const result=await api.resolveConflict({id,choice});
         show(result.status);
         if(result.data){deferred=true;refresh();}
         await renderConflicts(false);
         if(choice==='local')await api.sync();
-      }catch(e){
-        alert('No se pudo resolver el conflicto: '+e.message);
-        conflictList.querySelectorAll('button').forEach(b=>b.disabled=false);
+      }catch(exception){
+        alert('No se pudo resolver el conflicto: '+exception.message);
+        conflictList.querySelectorAll('button').forEach(item=>item.disabled=false);
       }
     });
     if(open&&!conflictDialog.open)conflictDialog.showModal();
@@ -146,21 +211,47 @@
   field('cloudCancel').onclick=()=>dialog.close();
   dialog.addEventListener('close',()=>{field('cloudPassword').value='';});
 
-  field('cloudForm').addEventListener('submit',async e=>{
-    e.preventDefault();if(busy)return;busy=true;field('cloudConnect').disabled=true;error.textContent='Conectando…';
-    try{show(await api.connect({url:field('cloudUrl').value.trim(),key:field('cloudKey').value.trim(),email:field('cloudEmail').value.trim(),password:field('cloudPassword').value}));dialog.close();}
-    catch(e){error.textContent=e.message;}finally{busy=false;field('cloudConnect').disabled=false;field('cloudPassword').value='';}
+  field('cloudForm').addEventListener('submit',async event=>{
+    event.preventDefault();
+    if(busy)return;
+    busy=true;
+    field('cloudConnect').disabled=true;
+    error.textContent='Conectando…';
+    try{
+      show(await api.connect({
+        url:field('cloudUrl').value.trim(),
+        key:field('cloudKey').value.trim(),
+        email:field('cloudEmail').value.trim(),
+        password:field('cloudPassword').value
+      }));
+      dialog.close();
+    }catch(exception){error.textContent=exception.message;}
+    finally{
+      busy=false;
+      field('cloudConnect').disabled=false;
+      field('cloudPassword').value='';
+    }
   });
-  field('cloudSync').onclick=()=>api.sync().then(show).catch(e=>{error.textContent=e.message;});
-  field('cloudDisconnect').onclick=()=>api.disconnect().then(info=>{show(info);dialog.close();}).catch(e=>{error.textContent=e.message;});
-  field('cloudBackup').onclick=()=>api.backup().then(file=>{error.textContent='Respaldo creado: '+file;}).catch(e=>{error.textContent=e.message;});
-  field('cloudConflicts').onclick=()=>renderConflicts(true).catch(e=>{error.textContent=e.message;});
+  field('cloudSync').onclick=()=>api.sync().then(show).catch(exception=>{error.textContent=exception.message;});
+  field('cloudDisconnect').onclick=()=>api.disconnect().then(info=>{show(info);dialog.close();}).catch(exception=>{error.textContent=exception.message;});
+  field('cloudBackup').onclick=()=>api.backup().then(file=>{error.textContent='Respaldo creado: '+file;}).catch(exception=>{error.textContent=exception.message;});
+  field('cloudConflicts').onclick=()=>renderConflicts(true).catch(exception=>{error.textContent=exception.message;});
 
   api.status().then(async info=>{
-    show(info);lastConflictCount=info.conflicts||0;
-    field('cloudUrl').value=info.defaults.url;field('cloudKey').value=info.defaults.key;field('cloudEmail').value=info.email;
+    show(info);
+    lastConflictCount=info.conflicts||0;
+    field('cloudUrl').value=info.defaults.url;
+    field('cloudKey').value=info.defaults.key;
+    field('cloudEmail').value=info.email;
     if(info.conflicts)renderConflicts(false).catch(()=>{});
+    recoverLegacyLocalStorage();
     const repaired=await repairKnownParishes();
+    updateParishCounter();
     if(repaired&&info.enabled)api.sync().catch(()=>{});
-  }).catch(e=>{status.textContent=e.message;repairKnownParishes();});
+  }).catch(exception=>{
+    status.textContent=exception.message;
+    recoverLegacyLocalStorage();
+    repairKnownParishes();
+    updateParishCounter();
+  });
 })();
