@@ -1,12 +1,50 @@
 'use strict';
 (function(){
   const api=window.parishCloud,store=window.directoryStore,button=document.getElementById('cloudSettings'),status=document.getElementById('cloudStatus');
-  if(!api){button.hidden=true;return;}
-  let busy=false,deferred=false,dirty=false,lastConflictCount=0;
+  let busy=false,deferred=false,dirty=false,lastConflictCount=0,repairBusy=false,repairModulePromise=null;
   const forms=['parishForm','addressForm'].map(id=>document.getElementById(id));
   forms.forEach(f=>{f.addEventListener('focusin',()=>{dirty=true;});f.addEventListener('input',()=>{dirty=true;});f.addEventListener('change',()=>{dirty=true;});f.addEventListener('reset',()=>{dirty=false;});});
   window.addEventListener('directory-changed',()=>{dirty=false;});
   const esc=value=>String(value??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#039;');
+  const clone=value=>JSON.parse(JSON.stringify(value));
+
+  function loadRepairModule(){
+    if(window.ParishRepair)return Promise.resolve(window.ParishRepair);
+    if(repairModulePromise)return repairModulePromise;
+    repairModulePromise=new Promise((resolve,reject)=>{
+      const script=document.createElement('script');
+      script.src='parish-repair.js';
+      script.onload=()=>window.ParishRepair?resolve(window.ParishRepair):reject(Error('No se cargó el reparador de datos.'));
+      script.onerror=()=>reject(Error('No se pudo cargar el reparador de datos.'));
+      document.head.append(script);
+    });
+    return repairModulePromise;
+  }
+
+  async function repairKnownParishes({notify=true}={}){
+    if(repairBusy||!window.directoryLocal||!store)return false;
+    repairBusy=true;
+    try{
+      const repair=await loadRepairModule();
+      const before=window.directoryLocal.request('load').data;
+      const after=clone(before);
+      const result=repair.apply(after);
+      if(!result.changed)return false;
+      const saved=window.directoryLocal.request('commit',{before,after});
+      store.apply(saved);
+      if(notify)window.showToast?.('Se separaron y corrigieron los dos registros de Santo Niño de Atocha.');
+      return true;
+    }catch(error){
+      console.error('No se pudo reparar el directorio:',error);
+      return false;
+    }finally{repairBusy=false;}
+  }
+
+  if(!api){
+    if(button)button.hidden=true;
+    repairKnownParishes();
+    return;
+  }
 
   const dialog=document.createElement('dialog');dialog.style.cssText='border:0;border-radius:16px;padding:24px;width:min(560px,92vw);color:#14382c';
   dialog.innerHTML=`<h3>Sincronización por internet</h3><p>Los cambios se guardan primero en esta computadora. Con internet se envían automáticamente a la otra PC.</p>
@@ -33,8 +71,8 @@
   conflictDialog.querySelector('#conflictClose').onclick=()=>conflictDialog.close();
 
   function show(info){
-    const pending=info.pending? ` · ${info.pending} pendiente${info.pending===1?'':'s'}` : '';
-    const conflicts=info.conflicts? ` · ⚠ ${info.conflicts} cambio${info.conflicts===1?'':'s'} por revisar` : '';
+    const pending=info.pending?` · ${info.pending} pendiente${info.pending===1?'':'s'}`:'';
+    const conflicts=info.conflicts?` · ⚠ ${info.conflicts} cambio${info.conflicts===1?'':'s'} por revisar`:'';
     status.textContent=info.message+pending+conflicts;
     status.title=info.realtime?'Conexión en tiempo real activa':'Comprobación automática cada 30 segundos';
     field('cloudConflicts').hidden=!info.conflicts;
@@ -42,11 +80,13 @@
     button.textContent=info.conflicts?`Sincronización ⚠ ${info.conflicts}`:'Sincronización';
   }
 
-  function refresh(){
+  async function refresh(){
     if(!deferred||dirty||window.isEnvelopePrinting?.())return;
     deferred=false;
     const data=window.directoryLocal.request('load').data;
     if(JSON.stringify(store.snapshot())!==JSON.stringify(data))store.apply(data);
+    const repaired=await repairKnownParishes({notify:false});
+    if(repaired)api.sync().catch(()=>{});
   }
 
   function describeValues(patch,remote){
@@ -100,7 +140,7 @@
     lastConflictCount=info.conflicts||0;
   });
 
-  setInterval(refresh,700);
+  setInterval(()=>refresh(),700);
   window.addEventListener('online',()=>api.sync());
   button.addEventListener('click',()=>{if(!dialog.open)dialog.showModal();});
   field('cloudCancel').onclick=()=>dialog.close();
@@ -116,9 +156,11 @@
   field('cloudBackup').onclick=()=>api.backup().then(file=>{error.textContent='Respaldo creado: '+file;}).catch(e=>{error.textContent=e.message;});
   field('cloudConflicts').onclick=()=>renderConflicts(true).catch(e=>{error.textContent=e.message;});
 
-  api.status().then(info=>{
+  api.status().then(async info=>{
     show(info);lastConflictCount=info.conflicts||0;
     field('cloudUrl').value=info.defaults.url;field('cloudKey').value=info.defaults.key;field('cloudEmail').value=info.email;
     if(info.conflicts)renderConflicts(false).catch(()=>{});
-  }).catch(e=>{status.textContent=e.message;});
+    const repaired=await repairKnownParishes();
+    if(repaired&&info.enabled)api.sync().catch(()=>{});
+  }).catch(e=>{status.textContent=e.message;repairKnownParishes();});
 })();
