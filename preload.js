@@ -10,6 +10,8 @@ contextBridge.exposeInMainWorld('parishCloud', {
   status: () => ipcRenderer.invoke('cloud:status'),
   disconnect: () => ipcRenderer.invoke('cloud:disconnect'),
   backup: () => ipcRenderer.invoke('cloud:backup'),
+  conflicts: () => ipcRenderer.invoke('cloud:conflicts'),
+  resolveConflict: input => ipcRenderer.invoke('cloud:resolveConflict', input),
   onChange: callback => listen('cloud:changed',callback)
 });
 contextBridge.exposeInMainWorld('parishUpdates', {
