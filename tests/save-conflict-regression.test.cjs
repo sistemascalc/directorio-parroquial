@@ -9,6 +9,16 @@ function makeStore(label){
   return new Store(path.join(__dirname,'../test-results',label+'-'+randomUUID()));
 }
 
+function settleInitial(s){
+  const op=s.pending()[0];
+  if(!op)return;
+  const snap=s.snapshot(),row=snap[op.kind].find(r=>r.id===op.id);
+  s.acknowledge(op,{
+    conflict:false,
+    rows:[{kind:op.kind,id:op.id,data:{...row,_syncUpdatedAt:undefined},updated_at:'2026-12-17T16:00:00.000000Z',deleted_at:null}]
+  });
+}
+
 test('cada cambio confirmado crea un respaldo automático',()=>{
   const s=makeStore('auto-backup');
   s.initialize({parishes:[{id:'p1',name:'San José',address:'Calle 1'}],addresses:[]});
@@ -27,6 +37,7 @@ test('cada cambio confirmado crea un respaldo automático',()=>{
 test('un conflicto conserva la propuesta local para revisión',()=>{
   const s=makeStore('conflict-visible');
   s.initialize({parishes:[{id:'p1',name:'San José',address:'Calle 1'}],addresses:[]});
+  settleInitial(s);
   const baseline=s.count();
   let before=s.snapshot(),after=structuredClone(before);
   after.parishes[0].address='Mi dirección nueva';
@@ -47,6 +58,7 @@ test('un conflicto conserva la propuesta local para revisión',()=>{
 test('conservar mi cambio vuelve a ponerlo en cola sobre la versión remota',()=>{
   const s=makeStore('conflict-local');
   s.initialize({parishes:[{id:'p1',name:'San José',address:'Calle 1'}],addresses:[]});
+  settleInitial(s);
   const baseline=s.count();
   let before=s.snapshot(),after=structuredClone(before);
   after.parishes[0].address='Mi dirección nueva';
@@ -70,6 +82,7 @@ test('conservar mi cambio vuelve a ponerlo en cola sobre la versión remota',()=
 test('conservar cambio remoto cierra conflicto sin reintentar',()=>{
   const s=makeStore('conflict-remote');
   s.initialize({parishes:[{id:'p1',name:'San José',address:'Calle 1'}],addresses:[]});
+  settleInitial(s);
   const baseline=s.count();
   let before=s.snapshot(),after=structuredClone(before);
   after.parishes[0].address='Mi dirección';
