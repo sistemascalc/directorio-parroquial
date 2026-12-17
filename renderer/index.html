@@ -374,6 +374,7 @@
             <span>Sistema local de parroquias y sobres</span>
             <small id="appVersion" style="display:block;font-size:11px;opacity:.7;margin-top:4px" hidden></small>
             <small id="cloudStatus" style="display:block;font-size:11px;opacity:.8;margin-top:4px"></small>
+            <small id="localSaveStatus" style="display:block;font-size:11px;opacity:.8;margin-top:3px">Datos locales cargados</small>
           </div>
         </div>
         <nav class="nav-links">
@@ -749,8 +750,15 @@
         throw e;
       }
     }
+    function setLocalSaveStatus(message,ok=true){
+      const el=document.getElementById('localSaveStatus');
+      if(!el)return;
+      el.textContent=message;
+      el.style.color=ok?'':'#ffd2cc';
+    }
     function saveAll(){
       if(initializing){ updateStats(); return true; }
+      setLocalSaveStatus('Guardando en esta computadora…');
       try {
         const after={parishes,addresses};
         if(window.directoryLocal){
@@ -761,9 +769,12 @@
           localStorage.setItem(STORAGE_KEYS.addresses,JSON.stringify(addresses));
         }
         lastSaved=JSON.parse(JSON.stringify({parishes,addresses}));
+        const time=new Intl.DateTimeFormat('es-MX',{hour:'2-digit',minute:'2-digit',second:'2-digit'}).format(new Date());
+        setLocalSaveStatus('✓ Guardado en esta computadora · '+time);
         updateStats(); window.dispatchEvent(new Event('directory-changed')); return true;
       }catch(error){
-        window.directoryStore.apply(window.directoryLocal.request('load').data);
+        setLocalSaveStatus('⚠ No se guardó el último cambio',false);
+        if(window.directoryLocal)window.directoryStore.apply(window.directoryLocal.request('load').data);
         alert('No se guardó el cambio: '+error.message);return false;
       }
     }
