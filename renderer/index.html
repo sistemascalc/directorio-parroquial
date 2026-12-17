@@ -677,8 +677,6 @@
                         <div class="name" style="font-size:11pt;margin-bottom:1mm;text-transform:none">Parroquia de</div>
                         <div class="name" id="envelopeName"></div>
                         <div class="address" id="envelopeAddress"></div>
-                        <div class="sector" id="envelopeSector"></div>
-                        <div class="parish" id="envelopeParish"></div>
                       </div>
                     </div>
                   </div>
@@ -1448,7 +1446,7 @@ Dirección: ${a.fullAddress || 'Sin dirección'}`)) return;
       document.getElementById('recipientName').focus();
       showToast(`Parroquia seleccionada: ${parish.name}`);
     }
-    function printEnvelopeHTML(name='', address='', sector='', parish=''){
+    function printEnvelopeHTML(name='', address=''){
       return `
         <div class="print-envelope">
           <div class="print-canvas">
@@ -1456,8 +1454,6 @@ Dirección: ${a.fullAddress || 'Sin dirección'}`)) return;
             <div class="print-name" style="font-size:11pt !important;margin-bottom:1mm !important;text-transform:none !important">Parroquia de</div>
             <div class="print-name">${escapeHTML(cleanParishName(name))}</div>
             <div class="print-address">${escapeHTML(address || '')}</div>
-            <div class="print-sector">${escapeHTML(sector || '')}</div>
-            <div class="print-parish">${escapeHTML(cleanParishName(parish))}</div>
           </div>
           </div>
         </div>
@@ -1468,25 +1464,20 @@ Dirección: ${a.fullAddress || 'Sin dirección'}`)) return;
       const root = document.getElementById('printRoot');
       root.innerHTML = items.map(item => printEnvelopeHTML(
         item.name || '',
-        item.address || '',
-        item.sector || '',
-        item.parish || ''
+        item.address || ''
       )).join('');
     }
 
-    function setPrintEnvelope(name='', address='', sector='', parish=''){
-      preparePrintEnvelopes([{name,address,sector,parish}]);
+    function setPrintEnvelope(name='', address=''){
+      preparePrintEnvelopes([{name,address}]);
     }
 
     function preparePrintEnvelopeFromPreview(){
       setPrintEnvelope(
         document.getElementById('envelopeName').textContent,
-        document.getElementById('envelopeAddress').textContent,
-        document.getElementById('envelopeSector').textContent,
-        document.getElementById('envelopeParish').textContent
+        document.getElementById('envelopeAddress').textContent
       );
     }
-
     // Imprime directamente el domicilio de una parroquia en el sobre 16 x 9.5 cm.
     // No necesita crear un registro de domicilio ni abrir primero la vista de impresión.
     window.printParishEnvelope = function(id){
@@ -1499,7 +1490,7 @@ Dirección: ${a.fullAddress || 'Sin dirección'}`)) return;
       }
 
       // Carga solamente el contenido solicitado en la hoja exclusiva de impresión.
-      setPrintEnvelope(parish.name || '', AddressFormat.format(parish), '', '');
+      setPrintEnvelope(parish.name || '', AddressFormat.parishPrintable(parish));
       window.requestEnvelopePrint();
     };
 
@@ -1542,9 +1533,9 @@ Dirección: ${a.fullAddress || 'Sin dirección'}`)) return;
       const parishName = parish?.name || a.parishSnapshot?.name || 'Sin parroquia';
       return {
         name: a.recipientName || parishName,
-        address: AddressFormat.format(a, parish || a.parishSnapshot),
-        sector: a.sector ? `Barrio / sector: ${a.sector}` : '',
-        parish: cleanParishName(parishName)
+        // Si el destinatario es la propia parroquia, usa su domicilio actual por ID.
+        // Para otros destinatarios usa el domicilio visible del registro.
+        address: AddressFormat.printable(a, parish)
       };
     }
 
@@ -1602,8 +1593,6 @@ Dirección: ${a.fullAddress || 'Sin dirección'}`)) return;
                 <h4>${escapeHTML(a.recipientName)}</h4>
                 <div class="address-meta">
                   <div><strong>Dirección:</strong> ${escapeHTML(a.fullAddress || '—')}</div>
-                  <div><strong>Barrio / sector:</strong> ${escapeHTML(a.sector || '—')}</div>
-                  <div><strong>Parroquia:</strong> ${escapeHTML(parishName)}</div>
                 </div>
               </div>
               <div class="address-side">
@@ -1630,9 +1619,7 @@ Dirección: ${a.fullAddress || 'Sin dirección'}`)) return;
       const parishName = parish?.name || a.parishSnapshot?.name || 'Sin parroquia';
       selectedAddressId = id;
       document.getElementById('envelopeName').textContent = cleanParishName(a.recipientName || parishName);
-      document.getElementById('envelopeAddress').textContent = AddressFormat.format(a, parish || a.parishSnapshot);
-      document.getElementById('envelopeSector').textContent = a.sector ? `Barrio / sector: ${a.sector}` : '';
-      document.getElementById('envelopeParish').textContent = cleanParishName(parishName);
+      document.getElementById('envelopeAddress').textContent = AddressFormat.printable(a, parish);
       document.getElementById('noPreview').hidden = true;
       document.getElementById('previewBlock').hidden = false;
       renderSearchResults();
@@ -1643,8 +1630,6 @@ Dirección: ${a.fullAddress || 'Sin dirección'}`)) return;
       document.getElementById('previewBlock').hidden = true;
       document.getElementById('envelopeName').textContent = '';
       document.getElementById('envelopeAddress').textContent = '';
-      document.getElementById('envelopeSector').textContent = '';
-      document.getElementById('envelopeParish').textContent = '';
       renderSearchResults();
     }
 
