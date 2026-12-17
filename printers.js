@@ -2,8 +2,24 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-function createPrinterService(settingsFile, getWindow) {
+function createPrinterService(settingsFile, getWindow, dependencies = {}) {
   let printing = false;
+  const wait = dependencies.wait || (ms => new Promise(resolve => setTimeout(resolve, ms)));
+  const createPrintWindow = dependencies.createPrintWindow || (() => {
+    const { BrowserWindow } = require('electron');
+    return new BrowserWindow({
+      show: false,
+      width: 900,
+      height: 700,
+      backgroundColor: '#ffffff',
+      webPreferences: {
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true
+      }
+    });
+  });
+
   function readLayout(deviceName) {
     const defaults = deviceName === 'Canon GX7000 series' ? { offsetX: -60, offsetY: -12 } : { offsetX: 0, offsetY: -12 };
     try {
@@ -12,6 +28,7 @@ function createPrinterService(settingsFile, getWindow) {
     } catch {}
     return defaults;
   }
+
   function readName() {
     try {
       const value = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
@@ -21,8 +38,11 @@ function createPrinterService(settingsFile, getWindow) {
       return '';
     }
   }
+
   async function list() {
-    const printers = await getWindow().webContents.getPrintersAsync();
+    const window = getWindow();
+    if (!window || window.isDestroyed?.()) throw Error('La ventana principal no está disponible.');
+    const printers = await window.webContents.getPrintersAsync();
     const selected = readName();
     return {
       selected,
@@ -30,6 +50,7 @@ function createPrinterService(settingsFile, getWindow) {
       printers: printers.map(p => ({ name: p.name, displayName: p.displayName || p.name, isDefault: p.isDefault }))
     };
   }
+
   async function save(deviceName) {
     let layout;
     if (deviceName && typeof deviceName === 'object') {
@@ -46,16 +67,46 @@ function createPrinterService(settingsFile, getWindow) {
     fs.renameSync(settingsFile + '.tmp', settingsFile);
     return { deviceName };
   }
-  async function print() {
+
+  function validatePayload(payload) {
+    const html = payload?.html;
+    if (typeof html !== 'string' || !html.trim()) throw Error('No hay contenido preparado para imprimir.');
+    if (Buffer.byteLength(html, 'utf8') > 5_000_000) throw Error('El trabajo de impresión es demasiado grande.');
+    if (!html.includes('class="print-envelope"')) throw Error('El formato del sobre no es válido.');
+    return html;
+  }
+
+  async function loadPrintDocument(printWindow, html) {
+    const url = 'data:text/html;charset=utf-8;base64,' + Buffer.from(html, 'utf8').toString('base64');
+    await printWindow.loadURL(url);
+    await printWindow.webContents.executeJavaScript(`(async()=>{
+      if(document.fonts) await document.fonts.ready;
+      await Promise.all([...document.images].map(img=>img.complete?true:new Promise(resolve=>{img.onload=img.onerror=resolve;})));
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      return document.querySelectorAll('.print-envelope').length;
+    })()`, true);
+    // Chromium puede conservar la instantánea anterior si el trabajo se dispara
+    // inmediatamente. Esta pausa ocurre en una ventana nueva y garantiza un
+    // documento independiente para cada sobre.
+    await wait(150);
+  }
+
+  async function print(payload) {
     if (printing) return { success: false, code: 'BUSY', message: 'Ya se está enviando un trabajo de impresión.' };
     printing = true;
+    let printWindow;
     try {
+      const html = validatePayload(payload);
       const { printers, selected } = await list();
       if (!selected || !printers.some(p => p.name === selected)) {
         return { success: false, code: 'PRINTER_UNAVAILABLE', message: 'Elige una impresora disponible para la app.' };
       }
-      return await new Promise(resolve => {
-        getWindow().webContents.print({
+
+      printWindow = createPrintWindow();
+      await loadPrintDocument(printWindow, html);
+
+      const result = await new Promise(resolve => {
+        printWindow.webContents.print({
           silent: true,
           deviceName: selected,
           printBackground: false,
@@ -68,12 +119,26 @@ function createPrinterService(settingsFile, getWindow) {
           margins: { marginType: 'none' },
           pageSize: { width: 95000, height: 160000 },
           landscape: false
-        }, (success, reason) => resolve({ success, message: success ? 'Sobres enviados a la impresora.' : `No se pudo imprimir: ${reason || 'revisa la impresora.'}` }));
+        }, (success, reason) => resolve({
+          success,
+          code: success ? 'PRINTED' : 'PRINT_FAILED',
+          jobId: String(payload?.jobId || ''),
+          message: success ? 'Sobres enviados a la impresora.' : `No se pudo imprimir: ${reason || 'revisa la impresora.'}`
+        }));
       });
+
+      // Da tiempo a Windows para terminar de consumir la instantánea antes de
+      // destruir la ventana aislada del trabajo.
+      await wait(300);
+      return result;
     } catch (error) {
-      return { success: false, message: `No se pudo imprimir: ${error.message}` };
-    } finally { printing = false; }
+      return { success: false, code: 'PRINT_ERROR', message: `No se pudo imprimir: ${error.message}` };
+    } finally {
+      if (printWindow && !printWindow.isDestroyed?.()) printWindow.destroy();
+      printing = false;
+    }
   }
+
   return { list, save, print };
 }
 
@@ -87,8 +152,8 @@ function registerPrinterHandlers(ipcMain, settingsFile, getWindow) {
   }
   for (const [channel, action] of [
     ['printers:list', () => service.list()],
-    ['printers:save', name => service.save(name)],
-    ['printers:print', () => service.print()]
+    ['printers:save', value => service.save(value)],
+    ['printers:print', payload => service.print(payload)]
   ]) {
     ipcMain.handle(channel, (event, value) => { trusted(event); return action(value); });
   }
