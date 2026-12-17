@@ -53,6 +53,13 @@ class SyncService{
     this.store.backup('antes-de-conectar');this.state={...config,owner:data.user.id,email:data.user.email,session:data.session};
     this.writeSecret();this.store.setMeta('scope',scope);this.makeClient();this.schedule();this.emit();return this.status();
   }
+  conflicts(){return this.store.listConflicts();}
+  resolveConflict(input){
+    const data=this.store.resolveConflict(input?.id,input?.choice);
+    if(input?.choice==='local')this.schedule();
+    this.message=input?.choice==='local'?'Tu cambio se volvió a poner en cola para sincronizar.':'Se conservó el cambio de la otra computadora.';
+    this.emit(true);return {status:this.status(),data};
+  }
   async disconnect(){
     if(this.busy)throw Error('Espera a que termine la sincronización.');
     if(this.client){await this.client.removeAllChannels();this.client.auth.stopAutoRefresh();}
@@ -90,7 +97,7 @@ class SyncService{
 function registerSyncHandlers(ipcMain,directory,safeStorage,getWindow){
   const service=new SyncService(directory,safeStorage,p=>{const w=getWindow();if(w&&!w.isDestroyed())w.webContents.send('cloud:changed',p);});
   const trusted=e=>{const w=getWindow();if(!w||e.sender!==w.webContents||e.senderFrame!==w.webContents.mainFrame)throw Error('Solicitud no autorizada.');};
-  for(const action of ['status','connect','disconnect'])ipcMain.handle('cloud:'+action,(e,input)=>{trusted(e);return service[action](input);});
+  for(const action of ['status','connect','disconnect','conflicts','resolveConflict'])ipcMain.handle('cloud:'+action,(e,input)=>{trusted(e);return service[action](input);});
   ipcMain.handle('cloud:sync',e=>{trusted(e);return service.run();});
   ipcMain.handle('cloud:backup',e=>{trusted(e);return service.store.backup();});
   ipcMain.on('directory:local',(e,action,input)=>{
