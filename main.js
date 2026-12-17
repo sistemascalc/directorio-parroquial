@@ -2,15 +2,20 @@
 
 const { app, BrowserWindow, Menu, dialog, screen, ipcMain, safeStorage, powerMonitor } = require('electron');
 const path = require('node:path');
-if (!app.isPackaged) { try { process.loadEnvFile(path.join(__dirname,'.env')); } catch(e) { if(e.code!=='ENOENT')throw e; } }
+if (!app.isPackaged) {
+  try { process.loadEnvFile(path.join(__dirname, '.env')); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+}
 const { startUpdates } = require('./updates');
 const { registerPrinterHandlers } = require('./printers');
 const { registerSyncHandlers } = require('./sync');
+const { recoverLegacyDirectory } = require('./lib/data-directory');
 
-// La misma carpeta de datos se usa en desarrollo y en la aplicación instalada.
-app.setPath('userData', process.env.DIRECTORIO_PARROQUIAL_DATA_DIR
+// Carpeta estable para que las actualizaciones no creen un directorio nuevo.
+const stableDataDirectory = process.env.DIRECTORIO_PARROQUIAL_DATA_DIR
   ? path.resolve(process.env.DIRECTORIO_PARROQUIAL_DATA_DIR)
-  : path.join(app.getPath('appData'), 'DirectorioParroquial'));
+  : path.join(app.getPath('appData'), 'DirectorioParroquial');
+app.setPath('userData', stableDataDirectory);
 
 let mainWindow;
 let syncService;
@@ -29,22 +34,34 @@ if (!hasLock) {
   });
 
   app.whenReady().then(() => {
+    // Antes de abrir SQLite, busca datos de versiones que pudieron usar otro nombre
+    // de carpeta y los recupera solo si la carpeta actual está vacía o casi vacía.
+    recoverLegacyDirectory(app.getPath('userData'), app.getPath('appData'));
+
     registerPrinterHandlers(ipcMain, path.join(app.getPath('userData'), 'printer-settings.json'), () => mainWindow);
     syncService = registerSyncHandlers(ipcMain, app.getPath('userData'), safeStorage, () => mainWindow);
     ipcMain.handle('app:version', event => {
-      if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) throw Error('Solicitud no autorizada.');
+      if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) {
+        throw Error('Solicitud no autorizada.');
+      }
       return app.getVersion();
     });
     createWindow();
-    updateService = startUpdates(app, {ipcMain,powerMonitor,getWindow:()=>mainWindow,beforeInstall:()=>syncService.store.backup('antes-de-actualizar')});
+    updateService = startUpdates(app, {
+      ipcMain,
+      powerMonitor,
+      getWindow: () => mainWindow,
+      beforeInstall: () => syncService.store.backup('antes-de-actualizar')
+    });
   }).catch(reportError);
+
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit();
   });
-  app.once('will-quit',()=>syncService?.close());
+  app.once('will-quit', () => syncService?.close());
 }
 
 function createWindow() {
@@ -65,7 +82,9 @@ function createWindow() {
       partition: 'persist:directorio-parroquial'
     }
   });
-  mainWindow.once('ready-to-show', () => { if(process.env.DIRECTORIO_TEST_HIDE!=='1')mainWindow.show(); });
+  mainWindow.once('ready-to-show', () => {
+    if (process.env.DIRECTORIO_TEST_HIDE !== '1') mainWindow.show();
+  });
   mainWindow.webContents.on('page-title-updated', event => event.preventDefault());
   mainWindow.on('closed', () => { mainWindow = null; });
   mainWindow.on('query-session-end', () => updateService?.deferForShutdown());
