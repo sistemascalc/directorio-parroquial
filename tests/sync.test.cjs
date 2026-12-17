@@ -35,13 +35,18 @@ test('PostgreSQL real: migración, RLS, dos equipos, conflictos y borrados',asyn
     a.commit({before,after});const op=a.pending()[0],result=await apply(op);assert.deepEqual(await apply(op),result);a.acknowledge(op,result);
     await pull(b);const row=b.snapshot().parishes.find(r=>r.id==='one');assert.equal(row.postalCode,'06300');assert.deepEqual(row.custom,{source:'manual'});
   });
-  await t.test('dirección equivalente creada por otro equipo converge a un registro',async()=>{
+  await t.test('direcciones equivalentes con IDs distintos permanecen como parroquias independientes',async()=>{
     const before=b.snapshot(),after=structuredClone(before);after.parishes.push({id:'dupe',name:'Duplicada',address:'Avenida Mexico #117, Col. Centro, Tepic',phone:'123'});
-    b.commit({before,after});await push(b);await pull(a);assert.equal(a.snapshot().parishes.filter(p=>addressKey('parishes',p)==='av mexico 117 col centro tepic').length,1);assert.equal(a.snapshot().parishes.find(p=>p.id==='one').phone,'123');
+    b.commit({before,after});await push(b);await pull(a);
+    assert.equal(a.snapshot().parishes.filter(p=>addressKey('parishes',p)==='av mexico 117 col centro tepic').length,2);
+    assert.equal(a.snapshot().parishes.find(p=>p.id==='one').phone,undefined);
+    assert.equal(a.snapshot().parishes.find(p=>p.id==='dupe').phone,'123');
   });
-  await t.test('domicilio conserva datos y resuelve vínculo a parroquia fusionada',async()=>{
+  await t.test('domicilio conserva vínculo exacto al ID de su parroquia',async()=>{
     const before=b.snapshot(),after=structuredClone(before);after.addresses.push({id:'addr',parishId:'dupe',recipientName:'Prueba',fullAddress:'Calle Diferente 34, Centro',postalCode:'00100',parishSnapshot:{name:'San José'}});
-    b.commit({before,after});await push(b);await pull(a);assert.equal(a.snapshot().addresses[0].parishId,'one');assert.equal(a.snapshot().addresses[0].postalCode,'00100');
+    b.commit({before,after});await push(b);await pull(a);
+    assert.equal(a.snapshot().addresses.find(r=>r.id==='addr').parishId,'dupe');
+    assert.equal(a.snapshot().addresses.find(r=>r.id==='addr').postalCode,'00100');
   });
   await t.test('domicilios en la misma dirección conservan destinatario y parroquia distintos',async()=>{
     const before=a.snapshot(),after=structuredClone(before);
@@ -81,10 +86,12 @@ test('SQLite conserva cola, edición y borrado al cerrar/reabrir sin internet',(
   s.initialize({parishes:[{id:'local',name:'No debe reaparecer'}],addresses:[]});assert.equal(s.snapshot().parishes.length,0);assert.ok(fs.existsSync(s.backup()));s.close();
 });
 
-test('migración local deduplica, reasigna y conserva borrados pendientes antiguos',()=>{
+test('migración local conserva parroquias con IDs distintos aunque compartan dirección',()=>{
   const s=local('migration');
   s.initialize({parishes:[{id:'a',name:'A',address:'Avenida México # 23, Centro'},{id:'b',name:'B',address:'Av. Mexico N°23, Centro',phone:'123',postalCode:'00100'}],addresses:[{id:'d',parishId:'a',fullAddress:'Otra calle 30, Centro'}]}, {parishes:[{id:'gone'}],addresses:[]});
-  assert.equal(s.snapshot().parishes.length,1);assert.equal(s.snapshot().parishes[0].id,'b');assert.equal(s.snapshot().addresses[0].parishId,'b');assert.ok(s.pending().some(op=>op.id==='gone'&&op.deleted));
+  assert.equal(s.snapshot().parishes.length,2);
+  assert.equal(s.snapshot().addresses[0].parishId,'a');
+  assert.ok(s.pending().some(op=>op.id==='gone'&&op.deleted));
   const raw=JSON.parse(fs.readFileSync(path.join(s.directory,'before-sqlite-migration.json'),'utf8'));assert.equal(raw.parishes.length,2);s.close();
 });
 
