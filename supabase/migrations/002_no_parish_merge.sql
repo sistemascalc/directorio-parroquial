@@ -70,7 +70,7 @@ begin
 end $$;
 
 create or replace function public.directory_schema_version()
-returns integer language sql stable security definer set search_path='' as $select 2$;
+returns integer language sql stable security definer set search_path='' as 'select 2';
 revoke all on function public.directory_schema_version() from public,anon;
 grant execute on function public.directory_schema_version() to authenticated;
 
