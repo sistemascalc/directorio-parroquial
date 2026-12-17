@@ -402,8 +402,6 @@
 
             <div class="hero-metrics">
               <span>⛪ <b id="statParishes">0</b> Parroquias registradas</span>
-              <span>📍 <b id="statAddresses">0</b> Domicilios disponibles</span>
-              <span>✔ <b id="statToday">0</b> Registros de hoy</span>
             </div>
           </div>
 
@@ -867,9 +865,8 @@
       return address ? `${address}, C.P. ${cp}` : `C.P. ${cp}`;
     }
     function updateStats(){
-      document.getElementById('statParishes').textContent = parishes.length;
-      document.getElementById('statAddresses').textContent = addresses.length;
-      document.getElementById('statToday').textContent = addresses.filter(a => a.date === todayISO()).length;
+      const counter = document.getElementById('statParishes');
+      if(counter) counter.textContent = parishes.length;
     }
 
 
@@ -1217,7 +1214,7 @@
       renderAddresses();
       renderSearchResults();
       resetParishForm();
-      showToast('Parroquia eliminada.');
+      showToast(`Parroquia eliminada. Quedan ${parishes.length} parroquias registradas.`);
     }
 
     document.getElementById('parishForm').addEventListener('submit', (e)=>{
@@ -1426,7 +1423,7 @@ Dirección: ${a.fullAddress || 'Sin dirección'}`)) return;
       if(!saveAll()) return;
       renderAddresses();
       renderSearchResults();
-      showToast('Domicilio eliminado correctamente.');
+      showToast(`Domicilio eliminado. Hay ${parishes.length} parroquias registradas.`);
     }
 
     window.useParishForDomicile = function(id){
