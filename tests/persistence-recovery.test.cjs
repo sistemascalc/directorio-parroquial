@@ -55,9 +55,13 @@ test('un conflicto remoto no borra el cambio local',()=>{
   const result=store.acknowledge(op,{conflict:true,rows:[{kind:'parishes',id:'p1',data:{id:'p1',name:'San José',address:'Cambio remoto'},updated_at:remoteTime,deleted_at:null}]});
   assert.equal(result.conflict,true);
   assert.equal(store.snapshot().parishes[0].address,'Mi cambio local');
+  assert.equal(store.count(),0);
+  assert.equal(store.listConflicts().length,1);
+
+  const conflict=store.listConflicts()[0];
+  store.resolveConflict(conflict.id,'local');
   assert.equal(store.count(),1);
   assert.equal(store.pending()[0].base,remoteTime);
-
   const retry=store.pending()[0];
   store.acknowledge(retry,{conflict:false,rows:[{kind:'parishes',id:'p1',data:{id:'p1',name:'San José',address:'Mi cambio local'},updated_at:'2026-12-17T18:01:00.000000Z',deleted_at:null}]});
   assert.equal(store.snapshot().parishes[0].address,'Mi cambio local');
