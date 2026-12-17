@@ -27,15 +27,16 @@ test('cada cambio confirmado crea un respaldo automático',()=>{
 test('un conflicto conserva la propuesta local para revisión',()=>{
   const s=makeStore('conflict-visible');
   s.initialize({parishes:[{id:'p1',name:'San José',address:'Calle 1'}],addresses:[]});
+  const baseline=s.count();
   let before=s.snapshot(),after=structuredClone(before);
   after.parishes[0].address='Mi dirección nueva';
   s.commit({before,after});
-  const op=s.pending()[0];
+  const op=s.pending().at(-1);
   s.acknowledge(op,{
     conflict:true,
     rows:[{kind:'parishes',id:'p1',data:{id:'p1',name:'San José',address:'Dirección de otra PC'},updated_at:'2026-12-17T17:00:00.000000Z',deleted_at:null}]
   });
-  assert.equal(s.count(),0);
+  assert.equal(s.count(),baseline);
   const conflicts=s.listConflicts();
   assert.equal(conflicts.length,1);
   assert.equal(conflicts[0].localPatch.address,'Mi dirección nueva');
@@ -46,10 +47,11 @@ test('un conflicto conserva la propuesta local para revisión',()=>{
 test('conservar mi cambio vuelve a ponerlo en cola sobre la versión remota',()=>{
   const s=makeStore('conflict-local');
   s.initialize({parishes:[{id:'p1',name:'San José',address:'Calle 1'}],addresses:[]});
+  const baseline=s.count();
   let before=s.snapshot(),after=structuredClone(before);
   after.parishes[0].address='Mi dirección nueva';
   s.commit({before,after});
-  const op=s.pending()[0];
+  const op=s.pending().at(-1);
   const remoteUpdated='2026-12-17T17:00:00.000000Z';
   s.acknowledge(op,{
     conflict:true,
@@ -58,8 +60,8 @@ test('conservar mi cambio vuelve a ponerlo en cola sobre la versión remota',()=
   const conflict=s.listConflicts()[0];
   s.resolveConflict(conflict.id,'local');
   assert.equal(s.listConflicts().length,0);
-  assert.equal(s.count(),1);
-  const retry=s.pending()[0];
+  assert.equal(s.count(),baseline+1);
+  const retry=s.pending().at(-1);
   assert.equal(retry.patch.address,'Mi dirección nueva');
   assert.equal(retry.base,remoteUpdated);
   s.close();
@@ -68,17 +70,18 @@ test('conservar mi cambio vuelve a ponerlo en cola sobre la versión remota',()=
 test('conservar cambio remoto cierra conflicto sin reintentar',()=>{
   const s=makeStore('conflict-remote');
   s.initialize({parishes:[{id:'p1',name:'San José',address:'Calle 1'}],addresses:[]});
+  const baseline=s.count();
   let before=s.snapshot(),after=structuredClone(before);
   after.parishes[0].address='Mi dirección';
   s.commit({before,after});
-  const op=s.pending()[0];
+  const op=s.pending().at(-1);
   s.acknowledge(op,{
     conflict:true,
     rows:[{kind:'parishes',id:'p1',data:{id:'p1',name:'San José',address:'Remota'},updated_at:'2026-12-17T17:00:00.000000Z',deleted_at:null}]
   });
   s.resolveConflict(s.listConflicts()[0].id,'remote');
   assert.equal(s.listConflicts().length,0);
-  assert.equal(s.count(),0);
+  assert.equal(s.count(),baseline);
   assert.equal(s.snapshot().parishes[0].address,'Remota');
   s.close();
 });
