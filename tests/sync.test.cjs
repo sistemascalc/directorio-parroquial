@@ -56,10 +56,12 @@ test('PostgreSQL real: migración, RLS, dos equipos, conflictos y borrados',asyn
     for(const row of b.snapshot().addresses){const q=await pg.query("select public.directory_address_key('addresses',$1) as k",[JSON.stringify(row)]);assert.equal(q.rows[0].k,addressKey('addresses',row));}
     const old=a.snapshot(),next=structuredClone(old);next.addresses=next.addresses.filter(r=>r.id!=='same-street-other');a.commit({before:old,after:next});await push(a);await pull(b);
   });
-  await t.test('edición concurrente conserva la aceptada y archiva la otra',async()=>{
+  await t.test('edición concurrente conserva visible la propuesta local y archiva el conflicto',async()=>{
     await pull(a);await pull(b);
     for(const [s,name] of [[a,'Edición A'],[b,'Edición B']]){const before=s.snapshot(),after=structuredClone(before);after.parishes.find(p=>p.id==='one').name=name;s.commit({before,after});}
-    await push(a);await push(b);await pull(a);assert.equal(b.snapshot().parishes.find(p=>p.id==='one').name,'Edición A');assert.ok(b.status().conflicts>=1);
+    await push(a);await push(b);await pull(a);
+    assert.equal(b.snapshot().parishes.find(p=>p.id==='one').name,'Edición B');
+    assert.ok(b.status().conflicts>=1);
   });
   await t.test('eliminación gana frente a edición antigua y no borra domicilios',async()=>{
     await pull(b);let before=b.snapshot(),after=structuredClone(before);after.parishes.find(p=>p.id==='one').phone='offline';b.commit({before,after});
